@@ -3,6 +3,7 @@
 // Licensed under the MIT license. See LICENSE.txt file in the project root for full license information.
 // </copyright>
 
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,6 +16,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
+using UnityEngine.TestTools;
 using VRC.SDK3.Avatars.Components;
 
 namespace KRT.VRCQuestTools.Models.VRChat
@@ -356,6 +358,72 @@ namespace KRT.VRCQuestTools.Models.VRChat
             Object.DestroyImmediate(root);
             Object.DestroyImmediate(replacement);
             Object.DestroyImmediate(original);
+        }
+
+        /// <summary>
+        /// Late replacements apply once and only to the recorded avatar.
+        /// </summary>
+        [Test]
+        public void LateMaterialReplacements_ApplyOnceToRecordedAvatar()
+        {
+            var root = new GameObject("BuildAvatar");
+            var otherRoot = new GameObject("OtherAvatar");
+            var original = new Material(Shader.Find("Standard"));
+            var replacement = new Material(Shader.Find("Standard"));
+            try
+            {
+                var renderer = root.AddComponent<MeshRenderer>();
+                var otherRenderer = otherRoot.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = original;
+                otherRenderer.sharedMaterial = original;
+                var converter = new AvatarConverter(null);
+                converter.RememberConvertedMaterialsForBuild(root, new Dictionary<Material, Material> { { original, replacement } });
+
+                converter.ReapplyConvertedMaterialsAfterAssetSave(otherRoot);
+                Assert.AreSame(original, otherRenderer.sharedMaterial);
+                converter.ReapplyConvertedMaterialsAfterAssetSave(root);
+                Assert.AreSame(replacement, renderer.sharedMaterial);
+
+                renderer.sharedMaterial = original;
+                converter.ReapplyConvertedMaterialsAfterAssetSave(root);
+                Assert.AreSame(original, renderer.sharedMaterial, "Completed builds must discard their replacements.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+                Object.DestroyImmediate(otherRoot);
+                Object.DestroyImmediate(original);
+                Object.DestroyImmediate(replacement);
+            }
+        }
+
+        /// <summary>
+        /// An aborted build does not retain replacement materials indefinitely.
+        /// </summary>
+        /// <returns>Test coroutine.</returns>
+        [UnityTest]
+        public IEnumerator LateMaterialReplacements_ExpireWithoutFinalCallback()
+        {
+            var root = new GameObject("AbortedBuildAvatar");
+            try
+            {
+                var converter = new AvatarConverter(null);
+                converter.RememberConvertedMaterialsForBuild(root, new Dictionary<Material, Material>());
+                var field = typeof(AvatarConverter).GetField("pendingLateMaterialReplacements", BindingFlags.NonPublic | BindingFlags.Instance);
+                var pending = (IDictionary)field.GetValue(converter);
+                Assert.AreEqual(1, pending.Count);
+                // delayCall is not tied to test frames, which can pass much faster than it fires in batch mode.
+                var deadline = EditorApplication.timeSinceStartup + 5;
+                while (pending.Count > 0 && EditorApplication.timeSinceStartup < deadline)
+                {
+                    yield return null;
+                }
+                Assert.AreEqual(0, pending.Count);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
         }
 
         /// <summary>
